@@ -54,6 +54,7 @@ public class MainActivity extends AppCompatActivity {
     private ProgressBar progressBar;
     private boolean mainFrameError = false;
     private final Handler handler = new Handler(Looper.getMainLooper());
+    private Runnable pendingInjectRunnable;
 
     @SuppressLint("SetJavaScriptEnabled")
     @Override
@@ -104,9 +105,6 @@ public class MainActivity extends AppCompatActivity {
                 } else {
                     progressBar.setVisibility(View.GONE);
                 }
-                if (newProgress >= 50) {
-                    runBookmarkScript(false);
-                }
             }
 
             @Override
@@ -149,11 +147,10 @@ public class MainActivity extends AppCompatActivity {
             @Override
             public void onPageStarted(WebView view, String url, Bitmap favicon) {
                 super.onPageStarted(view, url, favicon);
+                cancelPendingInject();
                 if (url != null && !"about:blank".equals(url)) {
                     mainFrameError = false;
                     setStatus("#FFA500", "Loading " + extractHost(url));
-                    view.evaluateJavascript(WEBDRIVER_SPOOF_JS, null);
-                    runBookmarkScript(false);
                 }
             }
 
@@ -162,6 +159,7 @@ public class MainActivity extends AppCompatActivity {
                 super.onReceivedError(view, request, error);
                 if (request != null && request.isForMainFrame()) {
                     mainFrameError = true;
+                    cancelPendingInject();
                     String failing = request.getUrl() != null ? request.getUrl().toString() : "";
                     setStatus("#FF5252", "Error: " + extractHost(failing));
                 }
@@ -171,13 +169,26 @@ public class MainActivity extends AppCompatActivity {
             public void onPageFinished(WebView view, String url) {
                 super.onPageFinished(view, url);
                 progressBar.setVisibility(View.GONE);
+                cancelPendingInject();
                 if (url == null || "about:blank".equals(url) || mainFrameError) {
                     return;
                 }
-                setStatus("#00E676", extractHost(url));
-                runBookmarkScript(false);
-                handler.postDelayed(() -> runBookmarkScript(false), 1500);
-                handler.postDelayed(() -> runBookmarkScript(false), 3500);
+                String host = extractHost(url);
+                if (isVplinkHost(host)) {
+                    setStatus("#B0BEC5", "Loading " + host);
+                    return;
+                }
+                setStatus("#00E676", host + " (2s...)");
+                final String targetAtFinish = url;
+                pendingInjectRunnable = () -> {
+                    if (webView == null || mainFrameError) return;
+                    String currentUrl = webView.getUrl();
+                    if (currentUrl == null || !currentUrl.equals(targetAtFinish)) return;
+                    view.evaluateJavascript(WEBDRIVER_SPOOF_JS, null);
+                    runBookmarkScript(false);
+                    setStatus("#00E676", extractHost(currentUrl));
+                };
+                handler.postDelayed(pendingInjectRunnable, 2000);
             }
         });
 
@@ -235,6 +246,19 @@ public class MainActivity extends AppCompatActivity {
             return true;
         }
         return !(lower.startsWith("http://") || lower.startsWith("https://"));
+    }
+
+    private void cancelPendingInject() {
+        if (pendingInjectRunnable != null) {
+            handler.removeCallbacks(pendingInjectRunnable);
+            pendingInjectRunnable = null;
+        }
+    }
+
+    private boolean isVplinkHost(String host) {
+        if (host == null) return false;
+        String lower = host.toLowerCase(Locale.ROOT);
+        return lower.equals("vplink.in") || lower.endsWith(".vplink.in") || lower.contains("vplink.");
     }
 
     private void runBookmarkScript(boolean manual) {
