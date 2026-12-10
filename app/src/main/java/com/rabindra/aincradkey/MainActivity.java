@@ -86,7 +86,7 @@ public class MainActivity extends AppCompatActivity {
         settings.setAllowContentAccess(true);
         settings.setAllowFileAccess(true);
         settings.setLoadsImagesAutomatically(true);
-        settings.setSupportMultipleWindows(false);
+        settings.setSupportMultipleWindows(true);
         settings.setJavaScriptCanOpenWindowsAutomatically(true);
         settings.setCacheMode(WebSettings.LOAD_DEFAULT);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
@@ -97,6 +97,44 @@ public class MainActivity extends AppCompatActivity {
         }
 
         webView.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public boolean onCreateWindow(WebView view, boolean isDialog, boolean isUserGesture, android.os.Message resultMsg) {
+                if (resultMsg == null || view == null) return false;
+                final WebView tempWebView = new WebView(view.getContext());
+                final boolean[] handled = new boolean[]{false};
+                tempWebView.setWebViewClient(new WebViewClient() {
+                    private void routeOnce(String u) {
+                        if (handled[0] || u == null || u.isEmpty() || "about:blank".equals(u)) return;
+                        handled[0] = true;
+                        handlePopupUrl(u);
+                        tempWebView.stopLoading();
+                        tempWebView.destroy();
+                    }
+
+                    @Override
+                    public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest req) {
+                        String u = req != null && req.getUrl() != null ? req.getUrl().toString() : "";
+                        routeOnce(u);
+                        return true;
+                    }
+
+                    @Override
+                    public boolean shouldOverrideUrlLoading(WebView v, String u) {
+                        routeOnce(u);
+                        return true;
+                    }
+
+                    @Override
+                    public void onPageStarted(WebView v, String u, Bitmap favicon) {
+                        routeOnce(u);
+                    }
+                });
+                WebView.WebViewTransport transport = (WebView.WebViewTransport) resultMsg.obj;
+                transport.setWebView(tempWebView);
+                resultMsg.sendToTarget();
+                return true;
+            }
+
             @Override
             public void onProgressChanged(WebView view, int newProgress) {
                 if (newProgress < 100) {
@@ -221,8 +259,21 @@ public class MainActivity extends AppCompatActivity {
         webView.loadUrl(TARGET_URL);
     }
 
+    private boolean isKnownRogueAdUrl(String url) {
+        if (url == null) return false;
+        String l = url.toLowerCase(Locale.ROOT);
+        return l.contains("omg10.com") || l.contains("popads")
+                || l.contains("adsterra") || l.contains("monetag")
+                || l.contains("exoclick") || l.contains("hilltopads")
+                || l.contains("propellerads") || l.contains("clickadu")
+                || l.contains("trafficjunky");
+    }
+
     private boolean handleUrl(WebView view, String url) {
         if (url == null || url.isEmpty()) {
+            return true;
+        }
+        if (isKnownRogueAdUrl(url)) {
             return true;
         }
         String lower = url.toLowerCase(Locale.ROOT);
@@ -243,9 +294,28 @@ public class MainActivity extends AppCompatActivity {
                     return true;
                 }
             } catch (Exception ignored) {}
+            try {
+                String raw = url.substring("intent://".length());
+                int hashIdx = raw.indexOf("#Intent;");
+                if (hashIdx != -1) {
+                    raw = raw.substring(0, hashIdx);
+                }
+                String scheme = lower.contains("scheme=http;") ? "http" : "https";
+                if (!raw.isEmpty()) {
+                    view.loadUrl(scheme + "://" + raw);
+                    return true;
+                }
+            } catch (Exception ignored) {}
             return true;
         }
         return !(lower.startsWith("http://") || lower.startsWith("https://"));
+    }
+
+    private void handlePopupUrl(String url) {
+        if (webView == null || url == null || url.isEmpty()) return;
+        if (!handleUrl(webView, url)) {
+            webView.loadUrl(url);
+        }
     }
 
     private void cancelPendingInject() {
